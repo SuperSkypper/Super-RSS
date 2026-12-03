@@ -1,3 +1,8 @@
+# Changelog - v0.0.13
+
+## Fixes
+- Folder menus, loading overlays, and OPML file controls now open in the same window as the settings or modal that launched them. This supports the separate settings document used by Obsidian's native mobile interface.
+
 # Changelog - v0.0.12
 
 ## New features & improvements

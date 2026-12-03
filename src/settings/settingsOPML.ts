@@ -59,17 +59,16 @@ function buildOpmlXml(plugin: RssPlugin): string {
     ].join('\n');
 }
 
-function downloadOpml(xml: string): void {
+function downloadOpml(xml: string, anchor: HTMLElement): void {
     const blob = new Blob([xml], { type: 'text/xml' });
     const url  = URL.createObjectURL(blob);
-    const a    = createEl('a');
+    const a    = anchor.doc.body.createEl('a');
     a.href     = url;
     a.download = `rss-feeds-${new Date().toISOString().slice(0, 10)}.opml`;
     try {
-        activeDocument.body.appendChild(a);
         a.click();
     } finally {
-        activeDocument.body.removeChild(a);
+        a.remove();
         URL.revokeObjectURL(url);
     }
 }
@@ -362,19 +361,21 @@ export function renderOpmlTab(
         .addButton(btn => btn
             .setButtonText('Import feeds')
             .onClick(() => {
-                const input = createEl('input');
-                input.type   = 'file';
-                input.accept = '.opml,.xml';
+                const { doc, win } = btn.buttonEl;
+                const input = doc.body.createEl('input', { type: 'file', attr: { accept: '.opml,.xml' } });
+                const cleanup = () => {
+                    win.removeEventListener('focus', onWindowFocus);
+                    input.remove();
+                };
+                const onWindowFocus = () => {
+                    // Allow the change event to arrive before cleaning up a cancelled picker.
+                    win.setTimeout(cleanup, 500);
+                };
 
-                // FIX: Move removeChild INSIDE onchange.
-                // Previously.body.removeChild(input) was called immediately after
-                // input.click(), which caused the iOS Safari file picker to fail — the input
-                // element must remain in the DOM until the user selects a file and onchange fires.
-                input.onchange = (e: Event) => {
-                    // Safe to remove now — user has already interacted with the file picker
-                    if (activeDocument.body.contains(input)) activeDocument.body.removeChild(input);
-
-                    const file = (e.target as HTMLInputElement).files?.[0];
+                // Keep the input attached while the iOS file picker is open.
+                input.onchange = () => {
+                    const file = input.files?.[0];
+                    cleanup();
                     if (!file) return;
 
                     const reader = new FileReader();
@@ -393,18 +394,8 @@ export function renderOpmlTab(
                     reader.readAsText(file);
                 };
 
-                // Also handle the case where the user cancels the file dialog (no onchange fires)
-                // Use a focus event on window as a fallback cleanup
-                const onWindowFocus = () => {
-                    window.removeEventListener('focus', onWindowFocus);
-                    // Give onchange time to fire first, then clean up if still in DOM
-                    window.setTimeout(() => {
-                        if (activeDocument.body.contains(input)) activeDocument.body.removeChild(input);
-                    }, 500);
-                };
-                window.addEventListener('focus', onWindowFocus);
-
-                activeDocument.body.appendChild(input);
+                input.addEventListener('cancel', cleanup, { once: true });
+                win.addEventListener('focus', onWindowFocus, { once: true });
                 input.click();
             }));
     applyCardStyle(importSetting);
@@ -425,7 +416,7 @@ export function renderOpmlTab(
                     return;
                 }
                 const xml = buildOpmlXml(plugin);
-                downloadOpml(xml);
+                downloadOpml(xml, btn.buttonEl);
                 new Notice(`Exported ${activeFeeds.length} feed(s).`);
             }));
     applyCardStyle(exportSetting);

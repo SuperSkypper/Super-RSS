@@ -11,6 +11,8 @@ import {
 } from './editFolders';
 import { openBulkEditModal } from './editBulk';
 
+const closeFeedFolderPopover = new WeakMap<Document, () => void>();
+
 // FeedEditModal and ConfirmDeleteModal are lazy-loaded on first use
 // to avoid paying their parse/init cost when My Feeds tab opens.
 let _FeedEditModal: typeof import('./feedEdit').FeedEditModal | undefined;
@@ -879,10 +881,14 @@ function renderFeedCard(
 
         badge.addEventListener('click', (e) => {
             e.stopPropagation();
-            const existing = activeDocument.querySelector('.rss-folder-popover');
-            if (existing) { existing.remove(); return; }
+            const { doc, win } = badge;
+            const closeExisting = closeFeedFolderPopover.get(doc);
+            if (closeExisting) {
+                closeExisting();
+                return;
+            }
 
-            const pop = activeDocument.body.createDiv({ cls: 'rss-folder-popover' });
+            const pop = doc.body.createDiv({ cls: 'rss-folder-popover' });
             applyCssText(pop, `
                 position: fixed; z-index: 9999;
                 background: var(--background-primary);
@@ -890,6 +896,17 @@ function renderFeedCard(
                 border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.3);
                 padding: 4px; min-width: 160px;
             `);
+
+            const close = () => {
+                pop.remove();
+                doc.removeEventListener('click', onOutsideClick);
+                closeFeedFolderPopover.delete(doc);
+            };
+            const onOutsideClick = (event: MouseEvent) => {
+                if (!pop.contains(event.target as Node)) close();
+            };
+            closeFeedFolderPopover.set(doc, close);
+            doc.addEventListener('click', onOutsideClick);
 
             const addOpt = (label: string, val: string) => {
                 const item = pop.createDiv({ text: label });
@@ -900,8 +917,8 @@ function renderFeedCard(
                 item.addEventListener('pointerdown', (ev) => {
                     void (async () => {
                     ev.preventDefault();
-                    pop.remove();
-                    const hide = showGlobalLoading('Moving feed...');
+                    close();
+                    const hide = showGlobalLoading(badge, 'Moving feed...');
                     try {
                         await moveFeedFolder(app, plugin, feed, val === '' ? undefined : val);
                         await plugin.saveSettings();
@@ -915,9 +932,8 @@ function renderFeedCard(
             groups.forEach(g => addOpt(g.name, g.id));
 
             const rect = badge.getBoundingClientRect();
-            activeDocument.body.appendChild(pop);
             const popH = pop.offsetHeight;
-            const vh = window.innerHeight;
+            const vh = win.innerHeight;
             let top = rect.bottom + 4;
             if (top + popH > vh - 8) top = rect.top - popH - 4;
             setDynamicCss(pop, {
@@ -925,13 +941,6 @@ function renderFeedCard(
                 left: `${rect.left}px`,
             });
 
-            const close = (ev: MouseEvent) => {
-                if (!pop.contains(ev.target as Node) && ev.target !== badge) {
-                    pop.remove();
-                    activeDocument.removeEventListener('click', close);
-                }
-            };
-            window.setTimeout(() => activeDocument.addEventListener('click', close), 0);
         });
 
         // (selectEls removed — handled by virtual scroll container width)

@@ -24,8 +24,8 @@ export function sortGroups(groups: FeedGroup[]): FeedGroup[] {
 
 // ─── Global loading overlay ───────────────────────────────────────────────────
 
-export function showGlobalLoading(message = 'Saving...'): () => void {
-    const overlay = activeDocument.body.createDiv();
+export function showGlobalLoading(anchor: HTMLElement, message: string): () => void {
+    const overlay = anchor.doc.body.createDiv();
     overlay.id = 'rss-global-loading';
     applyCssText(overlay, `
         position: fixed; inset: 0; z-index: 99999;
@@ -146,7 +146,7 @@ export function openMoveToFolderModal(
             applyCssText(noneBtn, 'text-align: left; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--background-modifier-border); background: transparent; cursor: pointer; color: var(--text-muted);');
             noneBtn.onclick = () => {
                 void (async () => {
-                const hide = showGlobalLoading('Moving feeds...');
+                const hide = showGlobalLoading(noneBtn, 'Moving feeds...');
                 try {
                     for (const f of plugin.settings.feeds) {
                         if (selectedFeeds.has(f.url)) await moveFeedFolder(app, plugin, f, undefined);
@@ -163,7 +163,7 @@ export function openMoveToFolderModal(
                 applyCssText(btn, 'text-align: left; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--background-modifier-border); background: transparent; cursor: pointer; color: var(--text-normal);');
                 btn.onclick = () => {
                     void (async () => {
-                    const hide = showGlobalLoading('Moving feeds...');
+                    const hide = showGlobalLoading(btn, 'Moving feeds...');
                     try {
                         for (const f of plugin.settings.feeds) {
                             if (selectedFeeds.has(f.url)) await moveFeedFolder(app, plugin, f, group.id);
@@ -354,7 +354,7 @@ export function openEditFoldersModal(
             deleteBtn.addEventListener('click', () => {
                 void (async () => {
                 const deletedName = group.name;
-                const hide = showGlobalLoading('Moving feeds...');
+                const hide = showGlobalLoading(deleteBtn, 'Moving feeds...');
                 try {
                     for (const f of plugin.settings.feeds) {
                         if (f.groupId === group.id) await moveFeedFolder(app, plugin, f, undefined);
@@ -491,10 +491,11 @@ export function renderFolderDropdown(
 
     const closePopover = () => {
         if (!popover) return;
+        const doc = popover.doc;
         popover.remove();
         popover = null;
-        activeDocument.removeEventListener('click',     onOutsideClick);
-        activeDocument.removeEventListener('touchstart', onOutsideTouch);
+        doc.removeEventListener('click', onOutsideClick);
+        doc.removeEventListener('touchstart', onOutsideTouch);
     };
 
     const onOutsideClick = (ev: MouseEvent) => {
@@ -507,7 +508,8 @@ export function renderFolderDropdown(
     };
 
     const openPopover = () => {
-        popover = activeDocument.body.createDiv();
+        const { doc, win } = trigger;
+        popover = doc.body.createDiv();
         applyCssText(popover, `
             position: fixed; z-index: 9999;
             background: var(--background-primary);
@@ -552,13 +554,11 @@ export function renderFolderDropdown(
         for (const group of groups) addOption(group.name, group.id, 'folder');
 
         setDynamicCss(popover, { 'visibility': 'hidden' });
-        activeDocument.body.appendChild(popover);
-
         const rect   = trigger.getBoundingClientRect();
         const popW   = popover.offsetWidth;
         const popH   = popover.offsetHeight;
-        const vw     = window.innerWidth;
-        const vh     = window.innerHeight;
+        const vw     = win.innerWidth;
+        const vh     = win.innerHeight;
         const margin = 8;
 
         let left = rect.left;
@@ -570,10 +570,8 @@ export function renderFolderDropdown(
         setDynamicCss(popover, { 'left': `${left}px` });
         setDynamicCss(popover, { 'visibility': 'visible' });
 
-        window.setTimeout(() => {
-            activeDocument.addEventListener('click',     onOutsideClick);
-            activeDocument.addEventListener('touchstart', onOutsideTouch, { passive: true });
-        }, 0);
+        doc.addEventListener('click', onOutsideClick);
+        doc.addEventListener('touchstart', onOutsideTouch, { passive: true });
     };
 
     trigger.addEventListener('pointerdown', (e) => {
