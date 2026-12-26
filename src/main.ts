@@ -55,6 +55,8 @@ export default class RssPlugin extends Plugin {
     isUpdating: boolean = false;
     stopRequested: boolean = false;
     private intervalIds: number[] = [];
+    private unloading = false;
+    private migration: Promise<void> | null = null;
     private statusBarItem: HTMLElement | null = null;
     private currentUpdatePromise: Promise<void> | null = null;
     private localSettingsKey!: string;
@@ -103,13 +105,16 @@ export default class RssPlugin extends Plugin {
 
         this.setupAutoUpdate();
         this.app.workspace.onLayoutReady(() => {
-            void this.loadDeferredStartup();
+            if (!this.unloading) void this.loadDeferredStartup();
         });
 
 
     }
 
     onunload() {
+        this.unloading = true;
+        this.stopRequested = true;
+        this.isUpdating = false;
         this.intervalIds.forEach(id => window.clearInterval(id));
         this.intervalIds = [];
     }
@@ -243,15 +248,22 @@ export default class RssPlugin extends Plugin {
 
     // ── Public update delegates ───────────────────────────────────────────────
 
+    private ensureDatabaseReady(): Promise<void> {
+        this.migration ??= import('./settings/feedDatabase')
+            .then(({ migrateAndPurgeDatabase }) => migrateAndPurgeDatabase(this.app, () => this.unloading))
+            .catch((error: unknown) => {
+                this.migration = null;
+                throw error;
+            });
+        return this.migration;
+    }
+
     private async loadDeferredStartup(): Promise<void> {
         try {
-            const [{ RssSettingTab }, { migrateAndPurgeDatabase }] = await Promise.all([
-                import('./settings'),
-                import('./settings/feedDatabase'),
-            ]);
-
+            const { RssSettingTab } = await import('./settings');
+            if (this.unloading) return;
             this.addSettingTab(new RssSettingTab(this.app, this));
-            await migrateAndPurgeDatabase(this.app);
+            await this.ensureDatabaseReady();
         } catch (e) {
             console.error('RSS: Failed to finish deferred startup work', e);
         }
@@ -265,8 +277,10 @@ export default class RssPlugin extends Plugin {
     }
 
     private async handleMarkAsRead(params: Record<string, string>): Promise<void> {
+        if (this.unloading) return;
         try {
             const { handleMarkAsRead } = await import('./settings/feedMarkAsRead');
+            if (this.unloading) return;
             await handleMarkAsRead(this.app, params, this.settings);
         } catch (e) {
             console.error('RSS: Failed to mark item as read', e);
@@ -290,17 +304,26 @@ export default class RssPlugin extends Plugin {
     }
 
     private runTrackedUpdate(): Promise<void> {
+        if (this.unloading) return Promise.resolve();
         if (this.currentUpdatePromise) return this.currentUpdatePromise;
 
         this.stopRequested = false;
         const promise = (async () => {
+            try {
+                await this.ensureDatabaseReady();
+            } catch (error) {
+                console.error('RSS: database migration failed', error);
+                if (!this.unloading) new Notice('RSS: could not prepare the article database. Try again.');
+                return;
+            }
+            if (this.stopRequested || this.unloading) return;
             const { updateAllFeeds } = await import('./settings/feedUpdate');
             await updateAllFeeds(this.app, this);
         })().finally(() => {
             if (this.currentUpdatePromise === promise) {
                 this.currentUpdatePromise = null;
             }
-            this.stopRequested = false;
+            if (!this.unloading) this.stopRequested = false;
         });
 
         this.currentUpdatePromise = promise;

@@ -1,3 +1,7 @@
+# Changelog - v0.0.14
+
+- Protect feed records during migration, prevent late writes after unloading and offer Undo when marking an article as read.
+
 # Changelog - v0.0.13
 
 ## Fixes

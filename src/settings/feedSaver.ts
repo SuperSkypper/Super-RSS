@@ -189,7 +189,8 @@ export async function saveFeedItem(
     settings:   PluginSettings,
     feed:       FeedConfig,
     db?:        AutoDatabase,
-    userDb?:    UserDatabase
+    userDb?:    UserDatabase,
+    isCancelled: () => boolean = () => false,
 ): Promise<boolean> {
     // Capture the save timestamp once here so every applyTemplate call in this
     // invocation uses exactly the same value — regardless of how long image
@@ -206,9 +207,11 @@ export async function saveFeedItem(
     const filePath       = normalizePath(`${fullFolderPath}/${fileName}`);
 
     await ensureFolder(vault, fullFolderPath);
+    if (isCancelled()) return false;
 
     const ownDb    = !db;
     db             = db ?? await loadAutoDatabase(app);
+    if (isCancelled()) return false;
 
     // Build a combined view (auto + user) for read-only blocking checks.
     // Writes always go to the auto DB — the user DB is written via registerManualRead.
@@ -216,6 +219,7 @@ export async function saveFeedItem(
     // merge in the user DB here to ensure manually deleted articles are also blocked.
     const ownUserDb = !userDb;
     userDb          = userDb ?? await loadUserDatabase(app);
+    if (isCancelled()) return false;
     const combined  = { ...userDb, ...db };
 
     // Link is the canonical identifier — if absent, the item cannot be tracked reliably.
@@ -261,6 +265,7 @@ export async function saveFeedItem(
             return false;
         }
     }
+    if (isCancelled()) return false;
 
     // ── Skip YouTube Shorts ───────────────────────────────────────────────────
     if (skipShortsEnabled && isYoutubeShort(item.link ?? '')) {
@@ -285,18 +290,22 @@ export async function saveFeedItem(
     if (settings.downloadImages && item.imageUrl) {
         const imageFolder = resolveImageFolder(app, settings, fullFolderPath);
         await ensureFolder(vault, imageFolder);
+        if (isCancelled()) return false;
         const localImagePath = await downloadImageLocally(
             vault, item.imageUrl, imageFolder,
             sanitizeFileName(item.title || 'image')
         );
         item = { ...item, imageUrl: localImagePath };
+        if (isCancelled()) return false;
     }
 
     // Download images embedded in the content body (e.g. from Defuddle markdown)
     if (settings.downloadImages && item.content) {
         const imageFolder = resolveImageFolder(app, settings, fullFolderPath);
         await ensureFolder(vault, imageFolder);
+        if (isCancelled()) return false;
         item = { ...item, content: await downloadContentImages(vault, item.content, imageFolder) };
+        if (isCancelled()) return false;
     }
 
     // ── Tag injections ────────────────────────────────────────────────────────
@@ -327,6 +336,7 @@ export async function saveFeedItem(
     const processedBody   = applyTemplate(contentTemplate, item, false, false, feedName, dateSaved);
 
     const finalContent = `---\n${processedFrontmatter}\n---\n\n${processedBody}`;
+    if (isCancelled()) return false;
     let createdFile = false;
     try {
         await vault.create(filePath, finalContent);

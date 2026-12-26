@@ -1,4 +1,6 @@
 import { App, normalizePath } from 'obsidian';
+import { withWriteLock } from './writeQueue';
+import { migrateDatabaseContent } from './databaseMigration';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -50,13 +52,15 @@ async function ensurePluginFolder(app: App): Promise<void> {
 }
 
 async function appendLine(app: App, path: string, line: string): Promise<void> {
-    await ensurePluginFolder(app);
-    try {
-        await app.vault.adapter.append(path, line + '\n');
-    } catch (e) {
-        console.error('RSS: Failed to append to database file.', e);
-        throw new Error(`RSS: failed to append to database file "${path}"`);
-    }
+    await withWriteLock(app, async () => {
+        await ensurePluginFolder(app);
+        try {
+            await app.vault.adapter.append(path, line + '\n');
+        } catch (e) {
+            console.error('RSS: Failed to append to database file.', e);
+            throw new Error(`RSS: failed to append to database file "${path}"`);
+        }
+    });
 }
 
 async function appendEntries(app: App, entries: ArticleEntry[]): Promise<void> {
@@ -147,73 +151,27 @@ function sameEntry(a: ArticleEntry | undefined, b: ArticleEntry | undefined): bo
  *   - Keys normalised to: ts, pubDate, status, link, title
  *   - Duplicate links deduplicated (latest entry wins)
  */
-export async function migrateAndPurgeDatabase(app: App): Promise<void> {
+export async function migrateAndPurgeDatabase(app: App, isCancelled: () => boolean = () => false): Promise<void> {
+    await withWriteLock(app, () => migrateDatabaseUnlocked(app, isCancelled));
+}
+
+async function migrateDatabaseUnlocked(app: App, isCancelled: () => boolean): Promise<void> {
+    if (isCancelled()) return;
     const path = getDbPath(app);
     if (!(await app.vault.adapter.exists(path))) return;
 
     const raw = await app.vault.adapter.read(path);
-    const lines = raw.split('\n').filter(l => l.trim().length > 0);
-
-    // Detect any condition that requires a rewrite:
-    //   • 'cleared' tombstones to remove
-    //   • ts stored as a JSON number instead of string (e.g. "ts":1776...)
-    //   • empty or non-numeric pubDate (e.g. RFC/ISO date strings from RSS)
-    //   • empty or zero ts strings
-    //   • missing title field
-    const needsMigration = lines.some(l => {
-        if (l.includes('"cleared"'))    return true;
-        if (/"ts":\s*\d/.test(l))       return true;  // ts is a number
-        if (!l.includes('"title"'))     return true;  // missing title field
-        try {
-            const e = parseJsonRecord(l);
-            if (!e) return true;
-            const pubDate = asString(e.pubDate);
-            const ts = asString(e.ts);
-            if (!pubDate || !/^\d+$/.test(pubDate)) return true; // non-numeric pubDate
-            if (!ts      || !/^\d+$/.test(ts))      return true; // non-numeric ts
-        } catch { return true; }
-        return false;
-    });
-    if (!needsMigration) return;
+    if (isCancelled()) return;
+    const migrated = migrateDatabaseContent(raw);
+    if (migrated === null) return;
 
     console.debug('RSS: Migrating database to new format...');
 
-    // Latest entry for each link wins (JSONL is append-only, last = most recent)
-    const latestMap = new Map<string, JsonRecord>();
-    for (const line of lines) {
-        try {
-            const entry = parseJsonRecord(line);
-            if (!entry) continue;
-            const link = asString(entry.link);
-            if (!link || entry.status === 'cleared') continue;
-            latestMap.set(link, entry);
-        } catch {
-            console.warn('RSS Migration: skipping corrupted line.');
-        }
-    }
-
-    const migrated: string[] = [];
-    for (const [link, entry] of latestMap) {
-        const rawTs = asString(entry.ts) || '0000000000000';
-        const status = isArticleStatus(entry.status) ? entry.status : 'old_article';
-
-        // makeEntry calls normalizePubDate internally, handling any date format
-        const normalized = makeEntry(
-            link,
-            asString(entry.pubDate),  // normalizePubDate will handle conversion
-            status,
-            asString(entry.title),
-            rawTs.padStart(13, '0'),
-        );
-        migrated.push(JSON.stringify(normalized));
-    }
-
     await ensurePluginFolder(app);
-    await app.vault.adapter.write(
-        path,
-        migrated.join('\n') + (migrated.length > 0 ? '\n' : ''),
-    );
-    console.debug(`RSS: Migration complete — ${migrated.length} entries retained.`);
+    if (isCancelled()) return;
+    await app.vault.adapter.write(path, migrated);
+    const retained = migrated.split('\n').filter(Boolean).length;
+    console.debug(`RSS: Migration complete — ${retained} entries retained.`);
 }
 
 // ─── Dev utilities ───────────────────────────────────────────────────────────
@@ -223,6 +181,10 @@ export async function migrateAndPurgeDatabase(app: App): Promise<void> {
  * Returns the number of entries removed.
  */
 export async function purgeEntriesByStatus(app: App, status: ArticleStatus): Promise<number> {
+    return withWriteLock(app, () => purgeEntriesByStatusUnlocked(app, status));
+}
+
+async function purgeEntriesByStatusUnlocked(app: App, status: ArticleStatus): Promise<number> {
     const path = getDbPath(app);
     if (!(await app.vault.adapter.exists(path))) return 0;
 

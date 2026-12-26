@@ -1,6 +1,7 @@
 import { App, Notice, normalizePath, TFile } from 'obsidian';
 import { PluginSettings } from '../main';
 import { getMarkdownFilesInFolder } from '../utils/vaultFiles';
+import { markReadWithFrontmatter, restoreReadProperty } from './markAsReadUndo';
 
 // ─── URI protocol ─────────────────────────────────────────────────────────────
 
@@ -38,7 +39,7 @@ export function buildMarkAsReadLink(filePath: string, settings: PluginSettings):
 /**
  * Handles obsidian://rss-mark-as-read?file=<vault-path>&property=<name>
  *
- * Finds the file by exact vault path and toggles the checkbox property.
+ * Finds the file by exact vault path, sets the checkbox property, and offers undo.
  * Register in main.ts via plugin.registerObsidianProtocolHandler().
  *
  * Note: Obsidian decodes URI parameters once before calling this handler.
@@ -48,7 +49,7 @@ export function buildMarkAsReadLink(filePath: string, settings: PluginSettings):
  */
 export async function handleMarkAsRead(app: App, params: Record<string, string>, settings: PluginSettings): Promise<void> {
     const fileParam   = params['file']     ?? '';
-    const propertyKey = params['property'] ?? 'Read';
+    const propertyKey = params['property']?.trim() || settings.markAsReadCheckboxProperty?.trim() || 'Read';
 
     if (!fileParam) {
         new Notice('RSS: mark as read — missing file path.');
@@ -69,8 +70,35 @@ export async function handleMarkAsRead(app: App, params: Record<string, string>,
     }
 
     try {
-        await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-            fm[propertyKey] = true;
+        const previous = await markReadWithFrontmatter(
+            change => app.fileManager.processFrontMatter(file, change),
+            propertyKey,
+        );
+
+        if (previous.value === true) {
+            new Notice('Already marked as read.');
+            return;
+        }
+
+        const elements: { undoButton?: HTMLButtonElement } = {};
+        const fragment = createFragment((content) => {
+            content.appendText('Marked as read. ');
+            elements.undoButton = createEl('button', { text: 'Undo', attr: { type: 'button' }, parent: content });
+        });
+        const notice = new Notice(fragment, 8000);
+        const undoButton = elements.undoButton;
+        if (!undoButton) return;
+        undoButton.addEventListener('click', () => {
+            undoButton.disabled = true;
+            void app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+                if (!restoreReadProperty(fm, propertyKey, previous.value, previous.existed)) {
+                    throw new Error('The property changed after it was marked as read.');
+                }
+            }).then(() => notice.setMessage('Mark as read undone.')).catch(e => {
+                console.error('RSS: undo mark as read failed:', e);
+                new Notice('RSS: could not undo because the property changed or the note could not be saved.');
+                undoButton.disabled = false;
+            });
         });
     } catch (e) {
         console.error('RSS: mark as read failed:', e);

@@ -245,6 +245,7 @@ export async function updateFeed(
             (plugin.settings.skipShortsGlobal ?? false);
 
         for (const item of items) {
+            if (plugin.stopRequested) break;
             const isSkippedShort      = isYoutubeFeed && skipShortsEnabled && /\/shorts\//i.test(item.link ?? '');
             const shouldFetchDefuddle = (!isYoutubeFeed || includeYoutubeTranscript) && !isSkippedShort;
 
@@ -272,6 +273,8 @@ export async function updateFeed(
                 }
             }
 
+            if (plugin.stopRequested) break;
+
             const isSaved = await saveFeedItem(
                 app.vault,
                 app,
@@ -280,13 +283,16 @@ export async function updateFeed(
                 plugin.settings,
                 feed,
                 db,
-                userDb
+                userDb,
+                () => plugin.stopRequested,
             );
 
             if (isSaved) {
                 saved++;
             }
         }
+
+        if (plugin.stopRequested) return { saved, deleted };
 
         if (saved > 0) {
             console.debug(`RSS: Saved ${saved} new items for ${feed.name}`);
