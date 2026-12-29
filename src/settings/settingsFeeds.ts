@@ -981,8 +981,8 @@ function renderFeedCard(
             updateBtn.disabled = true;
 
             try {
-                const { saved, deleted } = await plugin.updateFeed(feed);
-                plugin.showSummary(saved, deleted);
+                const { saved, deleted, failed } = await plugin.updateFeed(feed);
+                plugin.showSummary(saved, deleted, failed);
             } catch (e) {
                 console.error(`RSS: Manual update failed for "${feed.name}":`, e);
                 new Notice(`Update failed for "${feed.name}".`);

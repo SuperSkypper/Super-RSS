@@ -3,6 +3,7 @@ import { FeedItem, FeedConfig, FrontmatterPropertyTemplate, PluginSettings } fro
 import { sanitizeFileName } from './feedProcessor';
 import { downloadImageLocally, resolveObsidianAttachmentPath } from './imageHandler';
 import { injectDuplicateTag } from './feedDuplicate';
+import { isLiveStreamTitle } from './liveDetection';
 import { loadAutoDatabase, loadUserDatabase, saveAutoDatabase, saveUserDatabase, registerAuto, isKnown, getStatus, AutoDatabase, UserDatabase } from './feedDatabase';
 export { cleanupOldFiles, deleteOrphanedDbArticles } from './feedDelete';
 
@@ -148,13 +149,6 @@ function injectShortsTag(frontmatter: string): string {
 
 // ─── Live stream detection & tag injection ────────────────────────────────────
 
-function isLiveStream(title: string, keywords: string): boolean {
-    if (!title || !keywords) return false;
-    const lowerTitle  = title.toLowerCase();
-    const keywordList = keywords.split(',').map(k => k.trim().toLowerCase()).filter(Boolean);
-    return keywordList.some(k => lowerTitle.includes(k));
-}
-
 function injectLiveTag(frontmatter: string): string {
     const inlineMatch = frontmatter.match(/^(tags\s*:\s*\[)([^\]]*?)(\])/m);
     if (inlineMatch) {
@@ -179,6 +173,68 @@ function injectLiveTag(frontmatter: string): string {
     return `${frontmatter.trimEnd()}\ntags:\n  - live`;
 }
 
+// ─── Existing note lookup & filename collisions ──────────────────────────────
+
+const MAX_FILENAME_COLLISION_ATTEMPTS = 50;
+
+/**
+ * Reads the `Link` frontmatter property of an existing note file.
+ * Returns null when the file has no readable Link property.
+ */
+export async function readNoteLinkFromFile(vault: Vault, filePath: string): Promise<string | null> {
+    try {
+        const content = await vault.adapter.read(filePath);
+        const frontmatterMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+        if (!frontmatterMatch) return null;
+        for (const line of (frontmatterMatch[1] ?? '').split(/\r?\n/)) {
+            const ci = line.indexOf(':');
+            if (ci === -1) continue;
+            if (line.slice(0, ci).trim().toLowerCase() !== 'link') continue;
+            const value = line.slice(ci + 1).trim().replace(/^["']|["']$/g, '').trim();
+            return value || null;
+        }
+    } catch { /* ignore unreadable files */ }
+    return null;
+}
+
+interface NotePathResolution {
+    filePath: string;
+    /** True when the resolved path is occupied by a note with the same link. */
+    existsForLink: boolean;
+}
+
+/**
+ * Finds a file path for the note being saved. When the base filename is
+ * already taken by a note that belongs to a different link (e.g. two videos
+ * with the same title), a numeric suffix " (2)", " (3)", … is appended
+ * instead of dropping the item.
+ */
+async function resolveNotePath(
+    vault: Vault,
+    fullFolderPath: string,
+    baseName: string,
+    itemLink: string | null,
+): Promise<NotePathResolution> {
+    for (let attempt = 0; attempt < MAX_FILENAME_COLLISION_ATTEMPTS; attempt++) {
+        const suffix   = attempt === 0 ? '' : ` (${attempt + 1})`;
+        const filePath = normalizePath(`${fullFolderPath}/${baseName}${suffix}.md`);
+
+        if (!(await vault.adapter.exists(filePath))) {
+            return { filePath, existsForLink: false };
+        }
+
+        if (itemLink) {
+            const existingLink = await readNoteLinkFromFile(vault, filePath);
+            if (existingLink && existingLink.trim() === itemLink.trim()) {
+                return { filePath, existsForLink: true };
+            }
+        }
+        // Occupied by a different link (or a note without a usable Link
+        // property) — try the next suffixed filename.
+    }
+    throw new Error(`RSS: no free filename for "${baseName}.md" in "${fullFolderPath}"`);
+}
+
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 export async function saveFeedItem(
@@ -201,10 +257,9 @@ export async function saveFeedItem(
 
     const fileNameTemplate = feed.titleTemplate || settings.fileNameTemplate || '{{title}}';
     const rawFileName      = applyTemplate(fileNameTemplate, item, true, false, feedName, dateSaved);
-    const fileName         = sanitizeFileName(rawFileName) + '.md';
+    const baseName         = sanitizeFileName(rawFileName);
 
     const fullFolderPath = normalizePath(folderPath);
-    const filePath       = normalizePath(`${fullFolderPath}/${fileName}`);
 
     await ensureFolder(vault, fullFolderPath);
     if (isCancelled()) return false;
@@ -254,13 +309,26 @@ export async function saveFeedItem(
         }
     }
 
-    // ── Vault dedup — block if the file already exists ────────────────────────
+    // ── Vault dedup — block only if the note for this link already exists ─────
     // The DB has no 'saved' entries anymore; the vault file is the source of truth.
+    // Notes are matched by their Link property, not by filename: a different
+    // item whose title renders to the same filename is saved under a suffixed
+    // name instead of being silently dropped.
     // If pubDate changed, the publisher updated the article — re-import as duplicate.
-    if (await vault.adapter.exists(filePath)) {
+    if (!baseName) {
+        console.warn(`RSS: skipping item without a usable filename (${itemLink})`);
+        return false;
+    }
+
+    const resolvedNote = await resolveNotePath(vault, fullFolderPath, baseName, itemLink);
+    let filePath = resolvedNote.filePath;
+
+    if (resolvedNote.existsForLink) {
         const storedPubDate = combined[itemLink]?.pubDate ?? '';
         if (storedPubDate && item.pubDate && storedPubDate !== item.pubDate) {
             markedAsDuplicate = true;
+            const duplicateNote = await resolveNotePath(vault, fullFolderPath, baseName, null);
+            filePath = duplicateNote.filePath;
         } else {
             return false;
         }
@@ -281,7 +349,7 @@ export async function saveFeedItem(
     // There is no global "skip live" setting, so we only skip here when the
     // per-feed deleteLives flag is explicitly set AND the item looks like a live.
     const skipLiveEnabled = feed.deleteLives === true;
-    if (skipLiveEnabled && isLiveStream(item.title ?? '', settings.tagLiveKeywords ?? '')) {
+    if (skipLiveEnabled && isLiveStreamTitle(item.title, settings.tagLiveKeywords)) {
         registerAuto(db, itemLink, item.pubDate, 'skip_live', item.title ?? '');
         if (ownDb) await saveAutoDatabase(app, db);
         return false;
@@ -312,7 +380,7 @@ export async function saveFeedItem(
     const tagShortsEnabled   = feed.tagShorts === true ? true : feed.tagShorts === false ? false : (settings.tagShortsGlobal ?? false);
     const shouldInjectShorts = tagShortsEnabled && isYoutubeShort(item.link ?? '');
     const tagLiveEnabled     = settings.tagLiveGlobal ?? false;
-    const shouldInjectLive   = tagLiveEnabled && isLiveStream(item.title ?? '', settings.tagLiveKeywords ?? '');
+    const shouldInjectLive   = tagLiveEnabled && isLiveStreamTitle(item.title, settings.tagLiveKeywords);
 
     // ── Build frontmatter ─────────────────────────────────────────────────────
     let processedFrontmatter = '';

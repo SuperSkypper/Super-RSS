@@ -2,7 +2,7 @@ import { App, Notice, normalizePath } from 'obsidian';
 import RssPlugin, { DefuddleIncludeReplies, FeedConfig, FeedItem, PluginSettings, resolveFeedPath } from '../main';
 import { FullContent, FullContentOptions, RawFeedItem, fetchAndExtract, fetchYoutubeDuration, fetchFullContent } from './feedExtractor';
 import { processItems, sanitizeFileName } from './feedProcessor';
-import { saveFeedItem, applyTemplate } from './feedSaver';
+import { saveFeedItem, applyTemplate, readNoteLinkFromFile } from './feedSaver';
 import { deleteLiveArticlesForFeed, runAutoCleanup, FileMeta, resolveLinkFromFile, readPubDateFromFrontmatter } from './feedDelete';
 import { loadAutoDatabase, saveAutoDatabase, loadUserDatabase, isKnown, AutoDatabase } from './feedDatabase';
 import { tagDuplicatesInVault } from './feedDuplicate';
@@ -200,13 +200,14 @@ export async function updateFeed(
     plugin:   RssPlugin,
     feed:     FeedConfig,
     db:       AutoDatabase,
-): Promise<{ saved: number; deleted: number }> {
+): Promise<{ saved: number; deleted: number; failed: number }> {
     let saved   = 0;
     let deleted = 0;
+    let failed  = 0;
 
     try {
         const raw = await fetchAndExtract(feed.url);
-        if (!raw || !raw.items) return { saved, deleted };
+        if (!raw || !raw.items) return { saved, deleted, failed };
 
         const isYoutubeFeed = /youtube\.com|youtu\.be/.test(feed.url);
 
@@ -246,53 +247,72 @@ export async function updateFeed(
 
         for (const item of items) {
             if (plugin.stopRequested) break;
-            const isSkippedShort      = isYoutubeFeed && skipShortsEnabled && /\/shorts\//i.test(item.link ?? '');
-            const shouldFetchDefuddle = (!isYoutubeFeed || includeYoutubeTranscript) && !isSkippedShort;
 
-            if (shouldFetchDefuddle) {
-                const isBlacklisted = !!item.link && (isKnown(db, item.link) || isKnown(userDb, item.link));
+            try {
+                const isSkippedShort      = isYoutubeFeed && skipShortsEnabled && /\/shorts\//i.test(item.link ?? '');
+                const shouldFetchDefuddle = (!isYoutubeFeed || includeYoutubeTranscript) && !isSkippedShort;
 
-                if (!isBlacklisted) {
-                    const fileNameTemplate = feed.titleTemplate || plugin.settings.fileNameTemplate || '{{title}}';
-                    const rawFileName      = applyTemplate(fileNameTemplate, item, true, false, feed.name || '');
-                    const fileName         = sanitizeFileName(rawFileName) + '.md';
-                    const filePath         = normalizePath(`${absoluteFolderPath}/${fileName}`);
-                    const fileExists       = await app.vault.adapter.exists(filePath);
+                if (shouldFetchDefuddle) {
+                    const isBlacklisted = !!item.link && (isKnown(db, item.link) || isKnown(userDb, item.link));
 
-                    if (!fileExists) {
-                        let htmlContent: string | undefined;
-                        if (item.link) {
-                            const full = await fetchFullContent(item.link, defuddleOptions);
-                            if (full) applyDefuddleMetadata(item, full, isYoutubeFeed);
-                            htmlContent = full?.html;
+                    if (!isBlacklisted) {
+                        const fileNameTemplate = feed.titleTemplate || plugin.settings.fileNameTemplate || '{{title}}';
+                        const rawFileName      = applyTemplate(fileNameTemplate, item, true, false, feed.name || '');
+                        const fileName         = sanitizeFileName(rawFileName) + '.md';
+                        const filePath         = normalizePath(`${absoluteFolderPath}/${fileName}`);
+                        let fileExists         = await app.vault.adapter.exists(filePath);
+
+                        if (fileExists) {
+                            const existingLink = await readNoteLinkFromFile(app.vault, filePath);
+                            if (!item.link || !existingLink || existingLink.trim() !== item.link.trim()) {
+                                // Filename is taken by a note for another link — this item
+                                // will be saved under a suffixed filename, so fetch its content.
+                                fileExists = false;
+                            }
                         }
-                        if (!isYoutubeFeed && !item.imageUrl && item.link) {
-                            item.imageUrl = await extractImageUrl({}, item.link, htmlContent);
+
+                        if (!fileExists) {
+                            let htmlContent: string | undefined;
+                            if (item.link) {
+                                const full = await fetchFullContent(item.link, defuddleOptions);
+                                if (full) applyDefuddleMetadata(item, full, isYoutubeFeed);
+                                htmlContent = full?.html;
+                            }
+                            if (!isYoutubeFeed && !item.imageUrl && item.link) {
+                                item.imageUrl = await extractImageUrl({}, item.link, htmlContent);
+                            }
                         }
                     }
                 }
-            }
 
-            if (plugin.stopRequested) break;
+                if (plugin.stopRequested) break;
 
-            const isSaved = await saveFeedItem(
-                app.vault,
-                app,
-                item,
-                absoluteFolderPath,
-                plugin.settings,
-                feed,
-                db,
-                userDb,
-                () => plugin.stopRequested,
-            );
+                const isSaved = await saveFeedItem(
+                    app.vault,
+                    app,
+                    item,
+                    absoluteFolderPath,
+                    plugin.settings,
+                    feed,
+                    db,
+                    userDb,
+                    () => plugin.stopRequested,
+                );
 
-            if (isSaved) {
-                saved++;
+                if (isSaved) {
+                    saved++;
+                }
+            } catch (error) {
+                failed++;
+                console.error(`RSS Error [${feed.name || feed.url}] item "${item.title || item.link}":`, error);
             }
         }
 
-        if (plugin.stopRequested) return { saved, deleted };
+        // Persist skip registrations (skip_shorts / skip_live) even when the run
+        // was stopped or an item failed partway through the feed.
+        await saveAutoDatabase(app, db);
+
+        if (plugin.stopRequested) return { saved, deleted, failed };
 
         if (saved > 0) {
             console.debug(`RSS: Saved ${saved} new items for ${feed.name}`);
@@ -308,10 +328,11 @@ export async function updateFeed(
         await saveAutoDatabase(app, db);
 
     } catch (error) {
+        failed++;
         console.error(`RSS Error [${feed.name || feed.url}]:`, error);
     }
 
-    return { saved, deleted };
+    return { saved, deleted, failed };
 }
 
 // ── Update all feeds ──────────────────────────────────────────────────────────
@@ -348,6 +369,7 @@ export async function updateAllFeeds(
 
         let totalSaved   = 0;
         let totalDeleted = 0;
+        let totalFailed  = 0;
         const db = await loadAutoDatabase(app);
 
         try {
@@ -362,9 +384,10 @@ export async function updateAllFeeds(
             if (!feed) continue;
 
             plugin.setStatusBar(i + 1, total, feed.name || feed.url);
-            const { saved, deleted } = await updateFeed(app, plugin, feed, db);
+            const { saved, deleted, failed } = await updateFeed(app, plugin, feed, db);
             totalSaved   += saved;
             totalDeleted += deleted;
+            totalFailed  += failed;
         }
 
         if (plugin.isUpdating && !plugin.stopRequested) {
@@ -390,7 +413,7 @@ export async function updateAllFeeds(
                 } catch (e) {
                     console.error('RSS: duplicate tagging failed:', e);
                 }
-                plugin.showSummary(totalSaved, totalDeleted);
+                plugin.showSummary(totalSaved, totalDeleted, totalFailed);
             }
         }
 

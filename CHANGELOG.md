@@ -1,3 +1,10 @@
+# Changelog - v0.0.15
+
+## Fixes
+- Live stream detection now matches whole words and ignores non-broadcast phrases such as "Xbox Live", "live service" and "live action", so ordinary videos are no longer skipped as live streams. Videos previously skipped by the old keyword matching are re-evaluated automatically.
+- Notes are now deduplicated by their `Link` property instead of the filename, so an item whose title matches an existing note is saved with a numeric suffix instead of being silently dropped.
+- Feed updates now isolate errors per item, keep processing the rest of the feed, always persist skipped-item records, and show a notice when a feed or item fails.
+
 # Changelog - v0.0.14
 
 - Protect feed records during migration, prevent late writes after unloading and offer Undo when marking an article as read.

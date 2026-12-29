@@ -145,8 +145,8 @@ export default class RssPlugin extends Plugin {
 
     // ── Summary notice (public so feedUpdate.ts can call) ─────────────────────
 
-    showSummary(savedCount: number, deletedCount: number): void {
-        if (savedCount === 0 && deletedCount === 0) {
+    showSummary(savedCount: number, deletedCount: number, failedCount: number = 0): void {
+        if (savedCount === 0 && deletedCount === 0 && failedCount === 0) {
             new Notice('No new RSS items', 4000);
             return;
         }
@@ -155,6 +155,9 @@ export default class RssPlugin extends Plugin {
         }
         if (deletedCount > 0) {
             new Notice(`${deletedCount} RSS Item${deletedCount !== 1 ? 's' : ''} Deleted`, 4000);
+        }
+        if (failedCount > 0) {
+            new Notice(`${failedCount} RSS update error${failedCount !== 1 ? 's' : ''} — check the developer console for details.`, 6000);
         }
     }
 
@@ -264,6 +267,12 @@ export default class RssPlugin extends Plugin {
             if (this.unloading) return;
             this.addSettingTab(new RssSettingTab(this.app, this));
             await this.ensureDatabaseReady();
+            try {
+                const { releaseStaleSkipLiveEntries } = await import('./settings/feedDatabase');
+                await releaseStaleSkipLiveEntries(this.app, this.settings.tagLiveKeywords ?? '');
+            } catch (e) {
+                console.error('RSS: Failed to re-evaluate skip_live entries', e);
+            }
         } catch (e) {
             console.error('RSS: Failed to finish deferred startup work', e);
         }

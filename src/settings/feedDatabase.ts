@@ -1,6 +1,7 @@
 import { App, normalizePath } from 'obsidian';
 import { withWriteLock } from './writeQueue';
 import { migrateDatabaseContent } from './databaseMigration';
+import { isLiveStreamTitle } from './liveDetection';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -226,6 +227,53 @@ async function purgeEntriesByStatusUnlocked(app: App, status: ArticleStatus): Pr
 /** @deprecated Use purgeEntriesByStatus(app, 'old_article') instead. */
 export function purgeOldArticleEntries(app: App): Promise<number> {
     return purgeEntriesByStatus(app, 'old_article');
+}
+
+/**
+ * Drops `skip_live` entries whose title no longer matches the current live
+ * keyword rules, so videos skipped under outdated keywords can be imported
+ * again on the next update. Returns the number of entries removed.
+ */
+export async function releaseStaleSkipLiveEntries(app: App, keywords: string): Promise<number> {
+    return withWriteLock(app, () => releaseStaleSkipLiveEntriesUnlocked(app, keywords));
+}
+
+async function releaseStaleSkipLiveEntriesUnlocked(app: App, keywords: string): Promise<number> {
+    const path = getDbPath(app);
+    if (!(await app.vault.adapter.exists(path))) return 0;
+
+    const raw   = await app.vault.adapter.read(path);
+    const lines = raw.split('\n').filter(l => l.trim().length > 0);
+
+    // Deduplicate (last entry wins) then filter out stale skip_live entries
+    const latestMap = new Map<string, ArticleEntry>();
+    for (const line of lines) {
+        try {
+            const record = parseJsonRecord(line);
+            const entry = record ? recordToEntry(record) : null;
+            if (entry) latestMap.set(entry.link, entry);
+        } catch { /* skip corrupted */ }
+    }
+
+    const kept: string[] = [];
+    let removed = 0;
+    for (const entry of latestMap.values()) {
+        if (entry.status === 'skip_live' && !isLiveStreamTitle(entry.title, keywords)) {
+            removed++;
+            continue;
+        }
+        kept.push(JSON.stringify(entry));
+    }
+
+    if (removed === 0) return 0;
+
+    await ensurePluginFolder(app);
+    await app.vault.adapter.write(
+        path,
+        kept.join('\n') + (kept.length > 0 ? '\n' : ''),
+    );
+    console.debug(`RSS: Released ${removed} stale 'skip_live' entries.`);
+    return removed;
 }
 
 // ─── Database loading ─────────────────────────────────────────────────────────

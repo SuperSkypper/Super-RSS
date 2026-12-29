@@ -583,6 +583,15 @@ export function renderGeneralTab(
                     .onChange(debounce(async (v: string) => {
                         plugin.settings.tagLiveKeywords = v.trim();
                         saveSettings(plugin);
+                        try {
+                            const { releaseStaleSkipLiveEntries } = await import('./feedDatabase');
+                            const released = await releaseStaleSkipLiveEntries(plugin.app, plugin.settings.tagLiveKeywords);
+                            if (released > 0) {
+                                console.debug(`RSS: ${released} stale skip_live entries released after keyword change.`);
+                            }
+                        } catch (e) {
+                            console.error('RSS: failed to re-evaluate skip_live entries:', e);
+                        }
                     }, 500));
                 setDynamicCss(t.inputEl, { 'font-size': '16px' });
                 t.inputEl.autocapitalize = 'off';
