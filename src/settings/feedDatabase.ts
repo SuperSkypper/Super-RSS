@@ -224,11 +224,6 @@ async function purgeEntriesByStatusUnlocked(app: App, status: ArticleStatus): Pr
     return removed;
 }
 
-/** @deprecated Use purgeEntriesByStatus(app, 'old_article') instead. */
-export function purgeOldArticleEntries(app: App): Promise<number> {
-    return purgeEntriesByStatus(app, 'old_article');
-}
-
 /**
  * Drops `skip_live` entries whose title no longer matches the current live
  * keyword rules, so videos skipped under outdated keywords can be imported
@@ -325,7 +320,6 @@ export async function loadUserDatabase(app: App): Promise<UserDatabase> {
     return user;
 }
 
-export const loadCombinedDatabase = loadDatabase;
 export const loadFeedDatabase     = loadDatabase;
 
 // ─── Public Write API ─────────────────────────────────────────────────────────
@@ -364,8 +358,6 @@ export async function saveUserDatabase(app: App, userDb: UserDatabase): Promise<
 
     await appendEntries(app, toAppend);
 }
-
-export const saveFeedDatabase = saveAutoDatabase;
 
 // ─── Register functions (append-only) ─────────────────────────────────────────
 

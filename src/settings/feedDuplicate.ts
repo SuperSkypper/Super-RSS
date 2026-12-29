@@ -1,24 +1,12 @@
 import { App, normalizePath, TFile } from 'obsidian';
 import RssPlugin from '../main';
-import { FeedDatabase, loadAutoDatabase, loadUserDatabase, registerOldArticle } from './feedDatabase';
+import { loadAutoDatabase, loadUserDatabase, registerOldArticle } from './feedDatabase';
 import { FileMeta, discardVaultFile, readPubDateFromFrontmatter, resolveLinkFromFile } from './feedDelete';
 import { getMarkdownFilesInFolder } from '../utils/vaultFiles';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const DUPLICATE_TAG = 'duplicate';
-
-// ─── Public API ───────────────────────────────────────────────────────────────
-
-/**
- * Returns true if the link is already known in the DB (any status).
- * Any DB entry for a link (skip_shorts, skip_live, old_article, mark_as_read)
- * means it has been seen before — vault file existence is the source of truth
- * for whether it is currently saved.
- */
-export function isDuplicate(db: FeedDatabase, link: string): boolean {
-    return link in db;
-}
 
 // ─── Tag injection ────────────────────────────────────────────────────────────
 
